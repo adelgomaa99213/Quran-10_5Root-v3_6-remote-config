@@ -1,6 +1,5 @@
 name: Build QuranApp APK
 
-# تشغيل تلقائي عند كل رفع، أو يدوي من تبويب Actions
 on:
   push:
     branches: [ main, master ]
@@ -137,7 +136,7 @@ jobs:
           fi
 
           if ! keytool -list -keystore "$GITHUB_WORKSPACE/release.keystore" -storepass "$CLEAN_KS_PASS" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
-            echo "::warning::كلمة السر في الإعدادات لا تطابق KEYSTORE_BASE64 القديم (أو الملف غير موجود) — سيتم توليد مفتاح توقيع جديد بكلمة السر المكتوبة في الإعدادات."
+            echo "::warning::كلمة السر في الإعدادات لا تطابق KEYSTORE_BASE64 القديم — سيتم توليد مفتاح توقيع جديد بكلمة السر المكتوبة في الإعدادات."
             rm -f "$GITHUB_WORKSPACE/release.keystore"
             keytool -genkey -v -keystore "$GITHUB_WORKSPACE/release.keystore" \
               -alias "$CLEAN_ALIAS" \
