@@ -40,24 +40,18 @@ jobs:
       - name: 1. سحب كود المشروع
         uses: actions/checkout@v4
 
-      # ------------------------------------------------------------------
-      # تحديد المشروع تحت أي اسم:
-      #  1) أي ملف .zip (أيّ اسم، في الجذر أو مجلد فرعي) يحتوي settings.gradle(.kts) يُفك ويُنسخ للجذر
-      #     (تُتجاهل حزمة الصوت وأي zip لا يحوي مشروع Gradle؛ وعند تعدد الأرشيفات يُختار الأعلى رقم إصدار في اسمه)
-      #  2) وإلا يُستخدم المشروع المفكوك في جذر المستودع
-      #  3) وإلا يُبحث عنه داخل المجلدات الفرعية (مثل Quran-10_5Root-v3.3/)
-      # ------------------------------------------------------------------
       - name: 2. تحديد المشروع وفك ضغطه (أي اسم)
         shell: bash
         run: |
           set -eu
           has_project() { [ -f settings.gradle.kts ] || [ -f settings.gradle ]; }
-          shallowest_settings() {  # $1 = مجلد البحث، $2 = أقصى عمق
+          shallowest_settings() {
             find "$1" -maxdepth "$2" \( -name settings.gradle.kts -o -name settings.gradle \) \
               -not -path '*/.git/*' -not -path '*/__MACOSX/*' -print \
+
               | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -1 | cut -d' ' -f2-
           }
-          copy_project() {         # $1 = جذر المشروع؛ .github يبقى من المستودع (هو المرجع)
+          copy_project() {
             rm -rf "$1/.github" "$1/.git" "$1/__MACOSX"
             cp -a "$1"/. ./
           }
@@ -98,7 +92,6 @@ jobs:
           [ -f gradlew ] && chmod +x ./gradlew || true
           echo "تم تجهيز المشروع: $(find app/src/main -type f | wc -l) ملفاً في app/src/main"
 
-      # رقم الإصدار من ملف واحد (version.properties) — هو المرجع الوحيد لـ versionCode/versionName
       - name: 3. قراءة رقم الإصدار وأسماء الملفات
         shell: bash
         run: |
@@ -125,13 +118,35 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      # فحص مبكر لمفتاح التوقيع وكلمات المرور قبل تحميل الصوت أو البناء
+      - name: 4ب. التحقق المبكر من صحة مفتاح التوقيع وكلمات المرور
+        if: env.SIGNED_RELEASE == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            CLEAN_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
+            CLEAN_KS_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
+            CLEAN_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')
+            echo "$CLEAN_B64" | base64 --decode > /tmp/test.keystore
+            if ! keytool -list -keystore /tmp/test.keystore -storepass "$CLEAN_KS_PASS" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+              rm -f /tmp/test.keystore
+              echo "::error::فشل التحقق من Keystore! تأكد من تطابق KEYSTORE_PASSWORD و KEY_ALIAS مع ملف KEYSTORE_BASE64."
+              exit 1
+            fi
+            rm -f /tmp/test.keystore
+            echo "تم التحقق بنجاح: ملف Keystore وكلمة المرور والـ Alias متطابقة وسليمة."
+          fi
+
       - name: 5. تثبيت أدوات الصوت (FFmpeg + curl)
         if: env.WITH_AUDIO == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg curl
 
-      # الكاش يحفظ التقدّم فيكمل التحميل من حيث توقف
       - name: 6. استرجاع آخر تقدّم محفوظ للصوت
         if: env.WITH_AUDIO == 'true'
         uses: actions/cache/restore@v4
@@ -174,7 +189,6 @@ jobs:
             exit 1
           fi
 
-      # الصوت مدمج في الـ APK افتراضياً؛ تُجهَّز حزمة ZIP منفصلة فقط عند إيقاف الدمج
       - name: 9ب. تجهيز حزمة الصوت المضغوطة (ZIP) — عند عدم الدمج
         if: env.WITH_AUDIO == 'true' && env.EMBED_AUDIO != 'true'
         run: |
@@ -191,7 +205,6 @@ jobs:
         if: env.EMBED_AUDIO == 'true' && env.WITH_AUDIO != 'true'
         run: echo "::warning::طُلب دمج الصوت لكن with_audio متوقف — لن يوجد صوت داخل الـ APK"
 
-      # المشروع يستخدم compileSdk 36 و AGP 8.10 فيلزمه Gradle 8.11.1
       - name: 10. تجهيز Android SDK (API 36)
         uses: android-actions/setup-android@v3
         with:
@@ -212,7 +225,6 @@ jobs:
           ./gradlew --version | head -8
           if [ -n "$ANDROID_HOME" ]; then echo "sdk.dir=$ANDROID_HOME" > local.properties; fi
 
-      # Release موقّع إن اكتملت الأسرار الأربعة؛ وإلا Debug بالمفتاح الثابت ولا يُنشر على Releases
       - name: 13. اختيار نوع البناء والتوقيع
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -221,177 +233,4 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ "$SIGNED_RELEASE" = "true" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-            [ -s release.keystore ] || { echo "::error::فشل فك KEYSTORE_BASE64"; exit 1; }
-            {
-              echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release.keystore"
-              echo "BUILD_TASK=assembleRelease"
-              echo "APK_DIR=release"
-              echo "DO_PUBLISH=$PUBLISH_RELEASE"
-            } >> "$GITHUB_ENV"
-            echo "بناء Release موقّع بمفتاحك"
-          else
-            if [ "$SIGNED_RELEASE" = "true" ]; then
-              echo "::warning::أسرار التوقيع الأربعة غير مكتملة — سيُبنى Debug ولن يُنشر على Releases (حتى لا يُثبَّت المستخدمون نسخة بمفتاح تجريبي)"
-            fi
-            {
-              echo "BUILD_TASK=assembleDebug"
-              echo "APK_DIR=debug"
-              echo "DO_PUBLISH=false"
-              echo "APK_NAME=Quran-Alhusary-v${VERSION_NAME_VALUE}-debug.apk"
-              echo "APK_NAME_AR=القرآن-للحصري-v${VERSION_NAME_VALUE}-debug.apk"
-            } >> "$GITHUB_ENV"
-            echo "بناء Debug بالمفتاح الثابت app/debug.keystore"
-          fi
-
-      - name: 14. بناء ملف APK
-        env:
-          # app/build.gradle.kts يقرأ هذه المتغيرات (مع KEYSTORE_PATH) لتوقيع Release
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        shell: bash
-        run: |
-          set +e
-          ./gradlew "$BUILD_TASK" --no-daemon --stacktrace --console=plain 2>&1 | tee /tmp/gradle.log
-          RC=${PIPESTATUS[0]}
-          set -e
-          if [ "$RC" -ne 0 ]; then
-            echo "================= سبب الفشل ================="
-            sed -n '/FAILURE:/,$p' /tmp/gradle.log | head -45
-            echo "============================================="
-          fi
-          exit $RC
-
-      - name: 15. حذف مفتاح التوقيع من الجهاز
-        if: always()
-        run: rm -f release.keystore "$RUNNER_TEMP/release.keystore"
-
-      # فحص إجباري: لا يُرفع أي APK قبل التأكد من سلامة بنيته وتوقيعه
-      - name: 16. فحص سلامة الـ APK وإعادة تسميته
-        shell: bash
-        run: |
-          SRC="$(ls app/build/outputs/apk/$APK_DIR/*.apk 2>/dev/null | head -1)"
-          [ -n "$SRC" ] && [ -f "$SRC" ] || { echo "::error::لم يُنتج البناء ملف APK"; ls -R app/build/outputs || true; exit 1; }
-          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
-          BT="${BT%/}"
-          ls -lh "$SRC"
-          echo "---- apksigner verify ----"
-          VER_OUT="$("$BT/apksigner" verify --verbose --print-certs "$SRC")"
-          echo "$VER_OUT" | grep -E "^Verifies|Verified using|Signer #1 certificate (DN|SHA-256)" || true
-          # الصوت يُدمج قبل Gradle فيشمله التوقيع؛ ويجب أن يوجد توقيع v2 (يرفض أندرويد 11+ غيره لتطبيق targetSdk >= 30)
-          echo "$VER_OUT" | grep -q "scheme (APK Signature Scheme v2): true" || { echo "::error::لا يوجد توقيع v2 صالح في الـ APK"; exit 1; }
-          FP_APK=$("$BT/apksigner" verify --print-certs "$SRC" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
-          echo "بصمة SHA-256 للـ APK: $FP_APK"
-          if [ "$APK_DIR" = "debug" ]; then
-            FP_KS=$(keytool -list -v -keystore app/debug.keystore -storepass android 2>/dev/null | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
-            echo "بصمة app/debug.keystore:  $FP_KS"
-            if [ -z "$FP_KS" ] || [ "$FP_APK" != "$FP_KS" ]; then
-              echo "::error::الـ APK لم يُوقَّع بمفتاح app/debug.keystore الثابت — سيفشل تثبيته فوق نسخة سابقة"
-              exit 1
-            fi
-          fi
-          printf '### بصمة التوقيع\n`%s`\nقارنها بين البناءات: أي اختلاف = فشل التثبيت فوق النسخة القديمة.\n' "$FP_APK" >> "$GITHUB_STEP_SUMMARY"
-          echo "---- zipalign -c ----"
-          "$BT/zipalign" -c 4 "$SRC" && echo "المحاذاة سليمة"
-          echo "---- aapt badging ----"
-          "$BT/aapt" dump badging "$SRC" | grep -E "^package|sdkVersion|targetSdk" | head -5
-          mv "$SRC" "$APK_NAME"
-          sha256sum "$APK_NAME" | tee "$APK_NAME.sha256"
-          # اسم ثابت للرابط المباشر الدائم + اسم عربي للـ Artifact (GitHub يحذف الحروف العربية من أسماء ملفات الإصدار)
-          cp "$APK_NAME" Quran-Alhusary.apk
-          cp "$APK_NAME" "$APK_NAME_AR"
-          # النسخ يجب أن تكون مطابقة بايتاً ببايت وتبقى موقّعة (لا نعدّل الـ APK بعد توقيعه أبداً)
-          for F in "$APK_NAME" Quran-Alhusary.apk "$APK_NAME_AR"; do
-            "$BT/apksigner" verify "$F" || { echo "::error::فشل التحقق من توقيع $F"; exit 1; }
-          done
-          cmp -s "$APK_NAME" Quran-Alhusary.apk && cmp -s "$APK_NAME" "$APK_NAME_AR" || { echo "::error::النسخ غير متطابقة"; exit 1; }
-          ls -lh "$APK_NAME" "$APK_NAME_AR"
-
-      - name: 17. فحص حجم الـ APK ومحتوى الصوت
-        run: |
-          SZ=$(stat -c %s "$APK_NAME")
-          N=$(unzip -l "$APK_NAME" | grep -c 'assets/audio/.*\.opus' || true)
-          echo "حجم الـ APK: $SZ بايت — ملفات opus داخله: $N"
-          echo "---- اختبار سلامة كل مدخلات الـ APK (CRC) ----"
-          unzip -tq "$APK_NAME" | tail -2
-          if [ "$EMBED_AUDIO" = "true" ] && [ "$WITH_AUDIO" = "true" ] && [ "$N" -lt 6174 ]; then
-            echo "::error::الصوت لم يُضمَّن كاملاً ($N)"; exit 1
-          fi
-          if [ "$EMBED_AUDIO" != "true" ] && [ "$SZ" -gt 80000000 ]; then
-            echo "::error::الـ APK كبير ($SZ) رغم اختيار النسخة الخفيفة"; exit 1
-          fi
-
-      - name: 18. ملاحظات الإصدار
-        run: |
-          {
-            echo "القرآن للحصري — الإصدار $VERSION_NAME_VALUE (كود $VERSION_CODE_VALUE)"
-            echo
-            echo "- ملف مُوقّع بمفتاح الإصدار، يدعم الاستئناف عند انقطاع التحميل (HTTP Range)."
-            if [ "$EMBED_AUDIO" = "true" ] && [ "$WITH_AUDIO" = "true" ]; then
-              echo "- الصوت مدمج داخل التطبيق (حجم كبير): حمّله على Wi-Fi مستقر وقارن SHA-256 قبل التثبيت."
-            else
-              echo "- الصوت: حمّل QuranAudio-Husary.zip ثم الإعدادات ▸ التلاوة ▸ استيراد حزمة الصوت."
-            fi
-            echo "- SHA-256:"
-            echo '```'
-            cat "$APK_NAME.sha256"
-            echo '```'
-          } > release_notes.md
-
-      - name: 19. نشر على GitHub Releases
-        if: env.DO_PUBLISH == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --latest \
-              --title "القرآن للحصري $RELEASE_TAG" --notes-file release_notes.md
-          else
-            gh release edit "$RELEASE_TAG" --notes-file release_notes.md --latest
-          fi
-          # الصيغة file#label: اسم الملف ASCII (رابط مستقر) وعنوان العرض بالعربية
-          gh release upload "$RELEASE_TAG" \
-            "$APK_NAME#$APK_NAME_AR" \
-            "$APK_NAME.sha256" \
-            "Quran-Alhusary.apk" \
-            --clobber
-          if [ -f QuranAudio-Husary.zip ]; then
-            gh release upload "$RELEASE_TAG" QuranAudio-Husary.zip --clobber
-          fi
-          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/Quran-Alhusary.apk"
-          echo "رابط التحميل المباشر الدائم: $URL"
-          printf '### رابط التحميل المباشر\n%s\n' "$URL" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 19ب. التحقق من الملف المنشور (تنزيله ومطابقته للملف الموقّع)
-        if: env.DO_PUBLISH == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rm -rf /tmp/dl && mkdir -p /tmp/dl
-          gh release download "$RELEASE_TAG" -p "Quran-Alhusary.apk" -D /tmp/dl --clobber
-          LOCAL=$(sha256sum Quran-Alhusary.apk | awk '{print $1}')
-          REMOTE=$(sha256sum /tmp/dl/Quran-Alhusary.apk | awk '{print $1}')
-          echo "SHA-256 المحلي:  $LOCAL"
-          echo "SHA-256 المنشور: $REMOTE"
-          [ "$LOCAL" = "$REMOTE" ] || { echo "::error::الملف المنشور على GitHub لا يطابق الملف الموقّع — لا تعتمد هذا الإصدار"; exit 1; }
-          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"; BT="${BT%/}"
-          "$BT/apksigner" verify /tmp/dl/Quran-Alhusary.apk && echo "الملف المنشور سليم وموقّع"
-
-      # نسخة احتياطية بلا ضغط (الـ APK مضغوط أصلاً)
-      - name: 20. رفع ملف APK (Artifact)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Quran-Alhusary-v${{ env.VERSION_NAME_VALUE }}
-          path: ${{ env.APK_NAME_AR }}
-          compression-level: 0
-          if-no-files-found: error
-
-      - name: 21. رفع حزمة الصوت (Artifact) — عند عدم الدمج
-        if: env.WITH_AUDIO == 'true' && env.EMBED_AUDIO != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: QuranAudio-Husary-Pack
-          path: QuranAudio-Husary.zip
-          compression-level: 0
-          if-no-files-found: error
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.keystore
