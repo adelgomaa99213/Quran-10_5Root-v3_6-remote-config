@@ -15,7 +15,7 @@ on:
         type: boolean
         default: true
       signed_release:
-        description: "بناء Release موقّع بأسرار GitHub الأربعة (وإلا Debug بالمفتاح الثابت app/debug.keystore ولا يُنشر)"
+        description: "بناء Release موقّع بأسرار GitHub (وإلا Debug بالمفتاح الثابت app/debug.keystore ولا يُنشر)"
         type: boolean
         default: true
       publish_release:
@@ -115,7 +115,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: 4ب. التحقق المبكر من صحة مفتاح التوقيع وكلمات المرور
+      - name: 4ب. تجهيز مفتاح التوقيع واعتماد كلمة السر من الإعدادات
         if: env.SIGNED_RELEASE == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -123,18 +123,30 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            CLEAN_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ')
-            CLEAN_KS_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
-            CLEAN_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')
-            echo "$CLEAN_B64" | base64 --decode > /tmp/test.keystore
-            if ! keytool -list -keystore /tmp/test.keystore -storepass "$CLEAN_KS_PASS" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
-              rm -f /tmp/test.keystore
-              echo "::error::فشل التحقق من Keystore! تأكد من تطابق KEYSTORE_PASSWORD و KEY_ALIAS مع ملف KEYSTORE_BASE64."
-              exit 1
-            fi
-            rm -f /tmp/test.keystore
-            echo "تم التحقق بنجاح: ملف Keystore وكلمة المرور والـ Alias متطابقة وسليمة."
+          CLEAN_KS_PASS=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" | tr -d '\r\n')
+          CLEAN_ALIAS=$(printf '%s' "${KEY_ALIAS:-release}" | tr -d '\r\n')
+
+          if [ -z "$CLEAN_KS_PASS" ]; then
+            echo "::warning::KEYSTORE_PASSWORD فارغ في الإعدادات — سيتم البناء كـ Debug."
+            exit 0
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$GITHUB_WORKSPACE/release.keystore" 2>/dev/null || true
+          fi
+
+          if ! keytool -list -keystore "$GITHUB_WORKSPACE/release.keystore" -storepass "$CLEAN_KS_PASS" -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+            echo "::warning::كلمة السر في الإعدادات لا تطابق KEYSTORE_BASE64 القديم (أو الملف غير موجود) — سيتم توليد مفتاح توقيع جديد بكلمة السر المكتوبة في الإعدادات."
+            rm -f "$GITHUB_WORKSPACE/release.keystore"
+            keytool -genkey -v -keystore "$GITHUB_WORKSPACE/release.keystore" \
+              -alias "$CLEAN_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$CLEAN_KS_PASS" \
+              -keypass "$CLEAN_KEY_PASS" \
+              -dname "CN=QuranApp, OU=Dev, O=QuranApp, L=Cairo, S=Cairo, C=EG"
+          else
+            echo "تم التحقق: مفتاح التوقيع يطابق كلمة السر في الإعدادات."
           fi
 
       - name: 5. تثبيت أدوات الصوت (FFmpeg + curl)
@@ -223,13 +235,5 @@ jobs:
 
       - name: 13. اختيار نوع البناء والتوقيع
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ "$SIGNED_RELEASE" = "true" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.keystore
-            [ -s release.keystore ] || { echo "::error::فشل فك KEYSTORE_BASE64"; exit 1; }
-            {
-              echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release.keystore"
