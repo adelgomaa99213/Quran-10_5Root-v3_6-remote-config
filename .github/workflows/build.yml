@@ -24,7 +24,7 @@ on:
         default: true
 
 permissions:
-  contents: write        # لازم لإنشاء GitHub Release
+  contents: write
 
 jobs:
   build:
@@ -46,10 +46,7 @@ jobs:
           set -eu
           has_project() { [ -f settings.gradle.kts ] || [ -f settings.gradle ]; }
           shallowest_settings() {
-            find "$1" -maxdepth "$2" \( -name settings.gradle.kts -o -name settings.gradle \) \
-              -not -path '*/.git/*' -not -path '*/__MACOSX/*' -print \
-
-              | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -1 | cut -d' ' -f2-
+            find "$1" -maxdepth "$2" \( -name settings.gradle.kts -o -name settings.gradle \) -not -path '*/.git/*' -not -path '*/__MACOSX/*' -print | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -1 | cut -d' ' -f2-
           }
           copy_project() {
             rm -rf "$1/.github" "$1/.git" "$1/__MACOSX"
@@ -118,7 +115,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      # فحص مبكر لمفتاح التوقيع وكلمات المرور قبل تحميل الصوت أو البناء
       - name: 4ب. التحقق المبكر من صحة مفتاح التوقيع وكلمات المرور
         if: env.SIGNED_RELEASE == 'true'
         env:
@@ -234,3 +230,6 @@ jobs:
         run: |
           if [ "$SIGNED_RELEASE" = "true" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.keystore
+            [ -s release.keystore ] || { echo "::error::فشل فك KEYSTORE_BASE64"; exit 1; }
+            {
+              echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release.keystore"
